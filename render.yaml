@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: studysketch-mcp
+    runtime: python
+    plan: free
+    healthCheckPath: /health
+    buildCommand: pip install -r requirements.txt
+    startCommand: python execution/mcp_server.py --transport http --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: ROOM_TTL_SECONDS
+        value: "7200"
+      - key: MAX_BODY_BYTES
+        value: "262144"

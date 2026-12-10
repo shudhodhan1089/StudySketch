@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>StudySketch — Hand-Drawn AI Whiteboard</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='3' width='26' height='26' rx='7' fill='%23fef08a' stroke='%231e293b' stroke-width='2.5'/%3E%3Cpath d='M9 19l5-7 4 4 5-6' fill='none' stroke='%231e293b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="https://unpkg.com/roughjs@4.6.6/bundled/rough.js" integrity="sha384-1NLkwxMO2sOqcq7rQkFBhIAUJtbt8ziLxhVKVgKfFGMEU8pF+GEq5LVogviveup6" crossorigin="anonymous" defer></script>
+  <script src="https://unpkg.com/dagre@0.8.5/dist/dagre.min.js" integrity="sha384-2IH3T69EIKYC4c+RXZifZRvaH5SRUdacJW7j6HtE5rQbvLhKKdawxq6vpIzJ7j9M" crossorigin="anonymous" defer></script>
+  <script src="https://unpkg.com/pako@2.1.0/dist/pako.min.js" integrity="sha384-rNlaE5fs9dGIjmxWDALQh/RBAaGRYT5ChrzHo6tRfgrZ36iRFAiquP5g41Jsv+0j" crossorigin="anonymous" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="toolbar" aria-label="Whiteboard controls">
+    <span class="brand-badge">StudySketch</span>
+    <div class="toolbar-actions">
+      <button type="button" id="btn-dir" class="tool-btn" aria-label="Switch layout direction">LR ↔ TB</button>
+      <button type="button" id="btn-fit" class="tool-btn">Fit View</button>
+      <button type="button" id="btn-svg" class="tool-btn">Export SVG</button>
+      <button type="button" id="btn-png" class="tool-btn">Export PNG</button>
+      <button type="button" id="btn-connect" class="tool-btn">Connect AI</button>
+    </div>
+    <span id="room-status" class="status-pill" role="status" aria-live="polite" hidden></span>
+  </header>
+
+  <aside class="side-palette-wrap" aria-label="Tools palette">
+    <div id="draw-toolbar" class="side-palette" role="toolbar" aria-orientation="vertical" aria-label="Drawing tools" aria-controls="board" focusgroup="toolbar wrap block">
+      <button type="button" id="tool-lock" class="palette-btn" aria-pressed="false" aria-label="Keep active tool locked" title="Lock active tool">
+        <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="5" y="11" width="14" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+          <path class="lock-shackle-open" d="M8 11V7.5a4 4 0 0 1 7.6-1.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          <path class="lock-shackle-closed" d="M8 11V7.5a4 4 0 0 1 8 0V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          <circle cx="12" cy="15.5" r="1.1" fill="currentColor"/>
+        </svg>
+      </button>
+
+      <span role="separator" aria-orientation="horizontal" class="palette-sep"></span>
+
+      <div role="group" aria-label="Selection and navigation" class="palette-group">
+        <button type="button" class="palette-btn" data-tool="hand" aria-pressed="false" aria-label="Hand pan tool (H)" title="Hand / Pan (H)">
+          <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8 13V6.5a1.2 1.2 0 0 1 2.4 0V11m0-4.5V4.8a1.2 1.2 0 0 1 2.4 0V11m0-5a1.2 1.2 0 0 1 2.4 0v5.5m0-3.5a1.2 1.2 0 0 1 2.4 0v6.2c0 3.2-2.2 5.8-5.4 5.8-2.6 0-4.4-1.5-5.6-3.9l-1.5-2.7a1.2 1.2 0 0 1 2-1.3L8 14.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="key-hint" aria-hidden="true">H</span>
+        </button>
+
+        <button type="button" class="palette-btn" data-tool="select" aria-pressed="true" aria-label="Select and move tool (V)" title="Select (V)">
+          <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 4.5l12 6.8-5.2 1.7-2.6 5.2L6 4.5Z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+          </svg>
+          <span class="key-hint" aria-hidden="true">V</span>
+        </button>
+      </div>
+
+      <div role="group" aria-label="Shapes and connectors" class="palette-group">
+        <button type="button" class="palette-btn" data-tool="box" aria-pressed="false" aria-label="Rectangle node (R)" title="Rectangle (R)">
+          <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="4.5" y="5.5" width="15" height="13" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.9"/>
+          </svg>
+          <span class="key-hint" aria-hidden="true">R</span>
+        </button>
+
+        <button type="button" class="palette-btn" data-tool="diamond" aria-pressed="false" aria-label="Diamond node (D)" title="Diamond (D)">
+          <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <polygon points="12,4 20,12 12,20 4,12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+          </svg>
+          <span class="key-hint" aria-hidden="true">D</span>
+        </button>
+
+        <button type="button" class="palette-btn" data-tool="circle" aria-pressed="false" aria-label="Ellipse node (O)" title="Ellipse (O)">
+          <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.9"/>
+          </svg>
+          <span class="key-hint" aria-hidden="true">O</span>
+        </button>
+
+        <button type="button" class="palette-btn" data-tool="arrow" aria-pressed="false" aria-label="Arrow connector (A)" title="Arrow (A)">
+          <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 12h13m-4-4.5L18.5 12 14 16.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="key-hint" aria-hidden="true">A</span>
+        </button>
+
+        <button type="button" class="palette-btn" data-tool="line" aria-pressed="false" aria-label="Line tool (L)" title="Line (L)">
+          <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span class="key-hint" aria-hidden="true">L</span>
+        </button>
+
+        <button type="button" class="palette-btn" data-tool="pen" aria-pressed="false" aria-label="Freehand draw (P)" title="Draw (P)">
+          <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4.5 19.5l3.8-.9L18.7 8.2a1.8 1.8 0 0 0 0-2.5l-.4-.4a1.8 1.8 0 0 0-2.5 0L5.4 15.7l-.9 3.8ZM14.2 6.8l3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="key-hint" aria-hidden="true">P</span>
+        </button>
+
+        <button type="button" class="palette-btn" data-tool="text" aria-pressed="false" aria-label="Text label (T)" title="Text (T)">
+          <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 6.5h12M12 6.5v11.5M9 18h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span class="key-hint" aria-hidden="true">T</span>
+        </button>
+
+        <button type="button" class="palette-btn" data-tool="note" aria-pressed="false" aria-label="Sticky note (N)" title="Sticky Note (N)">
+          <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5.5 4.5h13v10l-4.5 4.5H5.5v-14.5Zm8.5 14.5v-4.5h4.5M8.5 9.5h7m-7 3.5h4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="key-hint" aria-hidden="true">N</span>
+        </button>
+
+        <button type="button" class="palette-btn" data-tool="eraser" aria-pressed="false" aria-label="Eraser (E)" title="Eraser (E)">
+          <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M14.5 5.5l4 4-8.8 8.8H5.5l-1.8-1.8a1.5 1.5 0 0 1 0-2.1l8.7-8.9a1.5 1.5 0 0 1 2.1 0ZM10.5 18.3h8.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="key-hint" aria-hidden="true">E</span>
+        </button>
+      </div>
+
+      <span role="separator" aria-orientation="horizontal" class="palette-sep"></span>
+
+      <button type="button" id="btn-more-tools" class="palette-btn" aria-label="More actions" aria-haspopup="menu" aria-expanded="false" popovertarget="more-tools-menu" title="More actions">
+        <svg class="palette-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="6" r="1.6" fill="currentColor"/>
+          <circle cx="12" cy="12" r="1.6" fill="currentColor"/>
+          <circle cx="12" cy="18" r="1.6" fill="currentColor"/>
+        </svg>
+      </button>
+
+      <div id="more-tools-menu" popover="auto" class="more-menu">
+        <div class="swatch-section">
+          <span class="menu-section-label">Fill Color</span>
+          <div id="color-swatches" class="swatch-row" role="group" aria-label="Shape fill color">
+            <button type="button" class="swatch-btn" data-color="#eef2ff" aria-label="Soft indigo" aria-pressed="true" style="--swatch:#eef2ff"></button>
+            <button type="button" class="swatch-btn" data-color="#fef08a" aria-label="Warm yellow" aria-pressed="false" style="--swatch:#fef08a"></button>
+            <button type="button" class="swatch-btn" data-color="#bbf7d0" aria-label="Mint green" aria-pressed="false" style="--swatch:#bbf7d0"></button>
+            <button type="button" class="swatch-btn" data-color="#fecaca" aria-label="Coral pink" aria-pressed="false" style="--swatch:#fecaca"></button>
+            <button type="button" class="swatch-btn" data-color="#bfdbfe" aria-label="Sky blue" aria-pressed="false" style="--swatch:#bfdbfe"></button>
+            <button type="button" class="swatch-btn" data-color="#ddd6fe" aria-label="Lavender" aria-pressed="false" style="--swatch:#ddd6fe"></button>
+          </div>
+        </div>
+        <hr class="menu-divider">
+        <div focusgroup="menu nomemory" aria-labelledby="btn-more-tools" class="more-menu-list">
+          <button type="button" id="menu-undo" class="menu-item">Undo <span class="menu-shortcut">⌘Z</span></button>
+          <button type="button" id="menu-redo" class="menu-item">Redo <span class="menu-shortcut">⇧⌘Z</span></button>
+          <button type="button" id="menu-copy-link" class="menu-item">Copy Share Link (#d=)</button>
+          <button type="button" id="menu-relayout" class="menu-item">Auto-Layout Diagram</button>
+          <button type="button" id="menu-clear" class="menu-item is-danger">Clear Canvas</button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <main class="canvas-wrap">
+    <svg id="board" role="img" aria-label="StudySketch diagram canvas"></svg>
+
+    <textarea id="inline-editor" class="inline-editor" hidden rows="2" aria-label="Edit label"></textarea>
+
+    <section id="empty-state" class="empty-card" aria-labelledby="empty-title" hidden>
+      <h1 id="empty-title">StudySketch</h1>
+      <p>Open a diagram from Claude, Gemini, or ChatGPT via a <code>#d=</code>, <code>?room=</code>, or <code>?q=</code> link—or sketch with the tools on the right.</p>
+      <button type="button" id="btn-demo" class="primary-btn">Load Demo Diagram</button>
+    </section>
+
+    <div id="error-banner" class="error-banner" role="alert" hidden></div>
+    <p id="ui-status" class="sr-only" role="status" aria-live="polite"></p>
+
+    <dialog id="connect-dialog" class="connect-dialog" closedby="any" aria-labelledby="connect-title">
+      <div class="dialog-header">
+        <h1 id="connect-title">Connect StudySketch to AI</h1>
+        <form method="dialog">
+          <button type="submit" class="tool-btn" autofocus aria-label="Close dialog">Close</button>
+        </form>
+      </div>
+      <p class="dialog-lead">Use the live MCP endpoints below for Claude, ChatGPT, and Gemini CLI—or paste the prompt fallback for free web chat.</p>
+
+      <div class="connect-block">
+        <div class="connect-row">
+          <span class="connect-label">Streamable HTTP MCP URL (Claude Web, ChatGPT MCP, Gemini CLI)</span>
+          <button type="button" class="tool-btn copy-btn" data-copy-target="cfg-mcp-url">Copy</button>
+        </div>
+        <pre id="cfg-mcp-url" class="connect-code"></pre>
+      </div>
+
+      <div class="connect-block">
+        <div class="connect-row">
+          <span class="connect-label">Legacy SSE MCP URL (SSE-only MCP clients)</span>
+          <button type="button" class="tool-btn copy-btn" data-copy-target="cfg-sse-url">Copy</button>
+        </div>
+        <pre id="cfg-sse-url" class="connect-code"></pre>
+      </div>
+
+      <div class="connect-block">
+        <div class="connect-row">
+          <span class="connect-label">Gemini CLI Config (<code>~/.gemini/settings.json</code>)</span>
+          <button type="button" class="tool-btn copy-btn" data-copy-target="cfg-gemini-json">Copy</button>
+        </div>
+        <pre id="cfg-gemini-json" class="connect-code"></pre>
+      </div>
+
+      <div class="connect-block">
+        <div class="connect-row">
+          <span class="connect-label">Free Web Prompt / Custom Gem (ChatGPT Web, Gemini Web, Claude Web)</span>
+          <button type="button" class="tool-btn copy-btn" data-copy-target="cfg-web-prompt">Copy</button>
+        </div>
+        <pre id="cfg-web-prompt" class="connect-code"></pre>
+      </div>
+    </dialog>
+  </main>
+</body>
+</html>
