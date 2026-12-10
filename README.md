@@ -10,7 +10,8 @@ StudySketch is a free, open-source, Excalidraw-style whiteboard and lightweight 
 
 <!-- Paste your screenshot or GIF directly below this line, or replace the path with docs/demo.png -->
 
-![StudySketch Demo](docs/demo.png)
+![StudySketch Demo](<img width="1479" height="923" alt="89fcf3798fdaa6118d5f7e3744cd25436debeba4a8df6ef04e71ec8ef48656f2" src="https://github.com/user-attachments/assets/b7328b18-7819-4483-9833-b2c48926a391" />
+)
 
 ---
 
