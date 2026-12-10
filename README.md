@@ -52,16 +52,6 @@ Layout (`Dagre`) and hand-drawn rendering (`Rough.js`) happen in your browser, k
 
 ---
 
-## Deploy Your Own for Free (Render)
-
-1. Push this repository to GitHub (`.tmp/`, `.env`, and `.venv/` are already git-ignored).
-2. In [Render](https://dashboard.render.com/), select **New + → Blueprint** and choose your repo (uses [`render.yaml`](render.yaml) on the `free` plan).
-3. Wait ~1–2 minutes for the build. Open `https://<your-app>.onrender.com`, click **Load Demo Diagram**, and click **Connect AI** to copy your live links.
-
-*(Optional: If you use a custom domain, set `BOARD_URL` to your custom URL in Render's **Environment** tab.)*
-
----
-
 ## Run Locally (Self-Hosting / Development)
 
 ```bash
