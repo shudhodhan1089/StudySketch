@@ -25,18 +25,21 @@
   const btnSvg = document.getElementById("btn-svg");
   const btnPng = document.getElementById("btn-png");
   const btnConnect = document.getElementById("btn-connect");
-  const btnDemo = document.getElementById("btn-demo");
+  const roomStatus = document.getElementById("room-status");
+  const errorBanner = document.getElementById("error-banner");
+  const uiStatus = document.getElementById("ui-status");
+  const inlineEditor = document.getElementById("inline-editor");
+
   const connectDialog = document.getElementById("connect-dialog");
   const cfgMcpUrl = document.getElementById("cfg-mcp-url");
   const cfgSseUrl = document.getElementById("cfg-sse-url");
   const cfgGeminiJson = document.getElementById("cfg-gemini-json");
   const cfgWebPrompt = document.getElementById("cfg-web-prompt");
   const copyBtns = Array.from(document.querySelectorAll(".copy-btn"));
-  const emptyState = document.getElementById("empty-state");
-  const roomStatus = document.getElementById("room-status");
-  const errorBanner = document.getElementById("error-banner");
-  const uiStatus = document.getElementById("ui-status");
-  const inlineEditor = document.getElementById("inline-editor");
+
+  const importDialog = document.getElementById("import-dialog");
+  const importInput = document.getElementById("import-input");
+  const btnImportApply = document.getElementById("btn-import-apply");
 
   const drawToolbar = document.getElementById("draw-toolbar");
   const toolLockBtn = document.getElementById("tool-lock");
@@ -47,7 +50,9 @@
   const menuUndo = document.getElementById("menu-undo");
   const menuRedo = document.getElementById("menu-redo");
   const menuCopyLink = document.getElementById("menu-copy-link");
+  const menuPasteLink = document.getElementById("menu-paste-link");
   const menuRelayout = document.getElementById("menu-relayout");
+  const menuLoadDemo = document.getElementById("menu-load-demo");
   const menuClear = document.getElementById("menu-clear");
 
   const SINGLE_USE_TOOLS = new Set(["box", "diamond", "circle", "arrow", "line", "text", "note"]);
@@ -71,18 +76,23 @@
     edges: [],
     manualPositions: new Map(),
     customSizes: new Map(),
+    rotations: new Map(),
     annotations: [],
-    selected: null,
+    selection: [],
     activeTool: "select",
     toolLocked: false,
     activeColor: "#eef2ff",
     history: [],
     redoStack: [],
     viewBox: { x: 0, y: 0, w: 1200, h: 800 },
-    dragNodeId: null,
-    dragAnnotationId: null,
-    dragOffset: { x: 0, y: 0 },
+    dragSelection: false,
+    dragStartPt: null,
+    dragInitialItems: [],
     dragMoved: false,
+    transform: null,
+    marquee: null,
+    erasingActive: false,
+    erasePushed: false,
     isPanning: false,
     spacePressed: false,
     panStartClient: { x: 0, y: 0 },
@@ -94,6 +104,14 @@
     reconnectTimer: null,
     roomId: null,
   };
+
+  const MAX_URL_PAYLOAD_CHARS = 32768;
+  const MAX_INFLATED_CHARS = 65536;
+  const MAX_NODES = 100;
+  const MAX_EDGES = 250;
+  const MAX_LABEL_CHARS = 120;
+  const ROOM_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+  const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype", "toString", "valueOf"]);
 
   function seedFor(text) {
     let hash = 2166136261;
@@ -140,8 +158,35 @@
     return (state.diagram && state.diagram.nodes.length > 0) || state.annotations.length > 0;
   }
 
-  function syncEmptyState() {
-    emptyState.hidden = hasAnyContent() || Boolean(state.roomId);
+  function isSelected(kind, id) {
+    return state.selection.some((s) => s.kind === kind && s.id === id);
+  }
+
+  function setSingleSelection(kind, id) {
+    state.selection = [{ kind, id }];
+  }
+
+  function toggleSelection(kind, id) {
+    if (isSelected(kind, id)) {
+      state.selection = state.selection.filter((s) => !(s.kind === kind && s.id === id));
+    } else {
+      state.selection = [...state.selection, { kind, id }];
+    }
+  }
+
+  function clearSelection() {
+    state.selection = [];
+  }
+
+  function rotateVec(dx, dy, deg) {
+    if (!deg) return { x: dx, y: dy };
+    const rad = (deg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    return {
+      x: dx * cos - dy * sin,
+      y: dx * sin + dy * cos,
+    };
   }
 
   function cloneSnapshot() {
@@ -155,6 +200,7 @@
         : null,
       manualPositions: Array.from(state.manualPositions.entries()).map(([k, v]) => [k, { ...v }]),
       customSizes: Array.from(state.customSizes.entries()).map(([k, v]) => [k, { ...v }]),
+      rotations: Array.from(state.rotations.entries()),
       annotations: state.annotations.map((a) => ({
         ...a,
         points: Array.isArray(a.points) ? a.points.map((p) => ({ ...p })) : undefined,
@@ -172,11 +218,12 @@
       : null;
     state.manualPositions = new Map(snap.manualPositions.map(([k, v]) => [k, { ...v }]));
     state.customSizes = new Map(snap.customSizes.map(([k, v]) => [k, { ...v }]));
+    state.rotations = new Map(snap.rotations || []);
     state.annotations = snap.annotations.map((a) => ({
       ...a,
       points: Array.isArray(a.points) ? a.points.map((p) => ({ ...p })) : undefined,
     }));
-    state.selected = null;
+    clearSelection();
     if (state.diagram && state.diagram.nodes.length > 0) {
       computeLayout(state.diagram, true);
     } else {
@@ -184,7 +231,6 @@
       state.edges = [];
     }
     drawBoard();
-    syncEmptyState();
     updateHistoryButtons();
   }
 
@@ -290,19 +336,11 @@
     }
     const custom = state.customSizes.get(node.id);
     if (custom) {
-      w = Math.max(w, custom.w);
-      h = Math.max(h, custom.h);
+      w = Math.max(48, custom.w);
+      h = Math.max(36, custom.h);
     }
     return { w: Math.round(w), h: Math.round(h), lines };
   }
-
-  const MAX_URL_PAYLOAD_CHARS = 32768;
-  const MAX_INFLATED_CHARS = 65536;
-  const MAX_NODES = 100;
-  const MAX_EDGES = 250;
-  const MAX_LABEL_CHARS = 120;
-  const ROOM_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-  const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype", "toString", "valueOf"]);
 
   function normalizePayload(raw) {
     if (!raw || typeof raw !== "object" || !Array.isArray(raw.nodes) || raw.nodes.length === 0) {
@@ -396,10 +434,16 @@
     }
     const attempts = [rawQ];
     try {
-      const decoded = decodeURIComponent(rawQ);
+      const decoded = decodeURIComponent(String(rawQ).replace(/\+/g, " "));
       if (decoded !== rawQ) attempts.push(decoded);
     } catch {
       // Ignore malformed URI sequence and fall through to recovery
+    }
+    try {
+      const decodedStrict = decodeURIComponent(rawQ);
+      if (!attempts.includes(decodedStrict)) attempts.push(decodedStrict);
+    } catch {
+      // Ignore
     }
 
     for (const candidate of attempts) {
@@ -427,6 +471,31 @@
     }
 
     throw new Error("Invalid or truncated ?q= diagram JSON.");
+  }
+
+  function repairAndParseInput(rawText) {
+    let text = String(rawText || "").trim();
+    if (!text) {
+      throw new Error("Paste a StudySketch URL, #d= token, or JSON payload.");
+    }
+
+    // Repair ChatGPT-split markdown links like:
+    // [Open StudySketch]([https://.../?q=...API](https://.../?q=...API&utm_source=chatgpt.com)Gateway%22...%7D)
+    const qIndex = text.lastIndexOf("?q=");
+    if (qIndex !== -1) {
+      let queryPart = text.slice(qIndex + 3);
+      queryPart = queryPart.replace(/&utm_source=[^)\s"&]+\)?/gi, " ");
+      queryPart = queryPart.replace(/\)\s*$/, "");
+      queryPart = queryPart.replace(/\s+/g, "+");
+      return parseQueryPayload(queryPart);
+    }
+
+    const dMatch = /#d=([A-Za-z0-9_-]+)/.exec(text);
+    if (dMatch) {
+      return { payload: decodeHashPayload(`#d=${dMatch[1]}`), truncated: false };
+    }
+
+    return parseQueryPayload(text);
   }
 
   function decodeHashPayload(hash) {
@@ -502,6 +571,7 @@
       const laid = g.node(node.id);
       const box = measured.get(node.id);
       const manual = preserveManual ? state.manualPositions.get(node.id) : null;
+      const rotation = preserveManual ? state.rotations.get(node.id) || 0 : 0;
       nextNodes.set(node.id, {
         ...node,
         width: box.w,
@@ -510,6 +580,7 @@
         x: manual ? manual.x : laid.x,
         y: manual ? manual.y : laid.y,
         moved: Boolean(manual),
+        rotation,
       });
     }
 
@@ -529,8 +600,10 @@
   }
 
   function intersectBoundary(node, targetPoint) {
-    const dx = targetPoint.x - node.x;
-    const dy = targetPoint.y - node.y;
+    const rot = node.rotation || 0;
+    const localTarget = rotateVec(targetPoint.x - node.x, targetPoint.y - node.y, -rot);
+    const dx = localTarget.x;
+    const dy = localTarget.y;
     if (dx === 0 && dy === 0) {
       return { x: node.x, y: node.y };
     }
@@ -538,18 +611,18 @@
     const hh = node.height / 2;
     const shape = node.shape;
 
+    let scale;
     if (shape === "circle") {
-      const scale = 1 / Math.hypot(dx / hw, dy / hh);
-      return { x: node.x + dx * scale, y: node.y + dy * scale };
+      scale = 1 / Math.hypot(dx / hw, dy / hh);
+    } else if (shape === "diamond") {
+      scale = 1 / (Math.abs(dx) / hw + Math.abs(dy) / hh);
+    } else {
+      const scaleX = dx !== 0 ? hw / Math.abs(dx) : Infinity;
+      const scaleY = dy !== 0 ? hh / Math.abs(dy) : Infinity;
+      scale = Math.min(scaleX, scaleY);
     }
-    if (shape === "diamond") {
-      const scale = 1 / (Math.abs(dx) / hw + Math.abs(dy) / hh);
-      return { x: node.x + dx * scale, y: node.y + dy * scale };
-    }
-    const scaleX = dx !== 0 ? hw / Math.abs(dx) : Infinity;
-    const scaleY = dy !== 0 ? hh / Math.abs(dy) : Infinity;
-    const scale = Math.min(scaleX, scaleY);
-    return { x: node.x + dx * scale, y: node.y + dy * scale };
+    const worldOffset = rotateVec(dx * scale, dy * scale, rot);
+    return { x: node.x + worldOffset.x, y: node.y + worldOffset.y };
   }
 
   function pillPath(x, y, w, h) {
@@ -600,7 +673,12 @@
       const minY = Math.min(item.y1, item.y2);
       const maxX = Math.max(item.x1, item.x2);
       const maxY = Math.max(item.y1, item.y2);
-      return { x: minX - 8, y: minY - 8, w: Math.max(16, maxX - minX + 16), h: Math.max(16, maxY - minY + 16) };
+      return {
+        x: minX - 8,
+        y: minY - 8,
+        w: Math.max(24, maxX - minX + 16),
+        h: Math.max(24, maxY - minY + 16),
+      };
     }
     if (item.type === "pen") {
       let minX = Infinity;
@@ -613,14 +691,20 @@
         maxX = Math.max(maxX, p.x);
         maxY = Math.max(maxY, p.y);
       }
-      if (!Number.isFinite(minX)) return { x: 0, y: 0, w: 20, h: 20 };
-      return { x: minX - 6, y: minY - 6, w: Math.max(16, maxX - minX + 12), h: Math.max(16, maxY - minY + 12) };
+      if (!Number.isFinite(minX)) return { x: 0, y: 0, w: 24, h: 24 };
+      return {
+        x: minX - 6,
+        y: minY - 6,
+        w: Math.max(24, maxX - minX + 12),
+        h: Math.max(24, maxY - minY + 12),
+      };
     }
     if (item.type === "text") {
+      const fontSize = item.fontSize || 16;
       const lines = wrapLabel(item.text || "Text", 28);
       const maxLen = Math.max(...lines.map((l) => l.length), 4);
-      const w = Math.max(60, maxLen * 9.5 + 18);
-      const h = Math.max(28, lines.length * 22 + 12);
+      const w = Math.max(64, maxLen * (fontSize * 0.6) + 20);
+      const h = Math.max(30, lines.length * (fontSize * 1.32) + 12);
       return { x: item.x - w / 2, y: item.y - h / 2, w, h };
     }
     if (item.type === "note") {
@@ -631,14 +715,99 @@
     return { x: 0, y: 0, w: 40, h: 40 };
   }
 
-  function renderTextLines(parent, cx, cy, lines, lineHeight, className) {
+  function getElementBox(ref) {
+    if (ref.kind === "node") {
+      const node = state.nodesById.get(ref.id);
+      if (!node) return null;
+      return {
+        cx: node.x,
+        cy: node.y,
+        w: node.width,
+        h: node.height,
+        rotation: node.rotation || 0,
+      };
+    }
+    if (ref.kind === "annotation") {
+      const item = state.annotations.find((a) => a.id === ref.id);
+      if (!item) return null;
+      const b = getAnnotationBounds(item);
+      return {
+        cx: b.x + b.w / 2,
+        cy: b.y + b.h / 2,
+        w: b.w,
+        h: b.h,
+        rotation: item.rotation || 0,
+      };
+    }
+    return null;
+  }
+
+  function getAxisAlignedBoundsForBox(box) {
+    const hw = box.w / 2;
+    const hh = box.h / 2;
+    if (!box.rotation) {
+      return { minX: box.cx - hw, minY: box.cy - hh, maxX: box.cx + hw, maxY: box.cy + hh };
+    }
+    const corners = [
+      rotateVec(-hw, -hh, box.rotation),
+      rotateVec(hw, -hh, box.rotation),
+      rotateVec(hw, hh, box.rotation),
+      rotateVec(-hw, hh, box.rotation),
+    ];
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const c of corners) {
+      minX = Math.min(minX, box.cx + c.x);
+      minY = Math.min(minY, box.cy + c.y);
+      maxX = Math.max(maxX, box.cx + c.x);
+      maxY = Math.max(maxY, box.cy + c.y);
+    }
+    return { minX, minY, maxX, maxY };
+  }
+
+  function getSelectionOverlayBox() {
+    const transformable = state.selection.filter((s) => s.kind === "node" || s.kind === "annotation");
+    if (transformable.length === 0) return null;
+    if (transformable.length === 1) {
+      return getElementBox(transformable[0]);
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const ref of transformable) {
+      const box = getElementBox(ref);
+      if (!box) continue;
+      const aabb = getAxisAlignedBoundsForBox(box);
+      minX = Math.min(minX, aabb.minX);
+      minY = Math.min(minY, aabb.minY);
+      maxX = Math.max(maxX, aabb.maxX);
+      maxY = Math.max(maxY, aabb.maxY);
+    }
+    if (!Number.isFinite(minX)) return null;
+    return {
+      cx: (minX + maxX) / 2,
+      cy: (minY + maxY) / 2,
+      w: Math.max(24, maxX - minX),
+      h: Math.max(24, maxY - minY),
+      rotation: 0,
+    };
+  }
+
+  function renderTextLines(parent, cx, cy, lines, lineHeight, className, fontSize = null) {
     const startY = cy - ((lines.length - 1) * lineHeight) / 2 + 5;
-    const textEl = createSvgEl("text", {
+    const attrs = {
       x: cx,
       y: startY,
       "text-anchor": "middle",
       class: className,
-    });
+    };
+    if (fontSize) {
+      attrs["font-size"] = fontSize;
+    }
+    const textEl = createSvgEl("text", attrs);
     lines.forEach((line, idx) => {
       const tspan = createSvgEl("tspan", {
         x: cx,
@@ -650,16 +819,45 @@
     parent.appendChild(textEl);
   }
 
-  function deleteNodeById(nodeId) {
+  function getEdgePoints(edge) {
+    const src = state.nodesById.get(edge.from);
+    const dst = state.nodesById.get(edge.to);
+    if (!src || !dst) return null;
+    if (src.moved || dst.moved || src.rotation || dst.rotation || edge.points.length < 2) {
+      return [intersectBoundary(src, dst), intersectBoundary(dst, src)];
+    }
+    const pts = edge.points.map((p) => ({ x: p.x, y: p.y }));
+    pts[0] = intersectBoundary(src, pts[1]);
+    pts[pts.length - 1] = intersectBoundary(dst, pts[pts.length - 2]);
+    return pts;
+  }
+
+  function distPointToSegment(pt, a, b) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.hypot(pt.x - a.x, pt.y - a.y);
+    const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
+    return Math.hypot(pt.x - (a.x + t * dx), pt.y - (a.y + t * dy));
+  }
+
+  function isPointInBox(pt, box, pad = 10) {
+    const local = rotateVec(pt.x - box.cx, pt.y - box.cy, -(box.rotation || 0));
+    return (
+      Math.abs(local.x) <= box.w / 2 + pad &&
+      Math.abs(local.y) <= box.h / 2 + pad
+    );
+  }
+
+  function deleteNodeById(nodeId, push = true) {
     if (!state.diagram) return;
-    pushHistory();
+    if (push) pushHistory();
     state.diagram.nodes = state.diagram.nodes.filter((n) => n.id !== nodeId);
     state.diagram.edges = state.diagram.edges.filter((e) => e.from !== nodeId && e.to !== nodeId);
     state.manualPositions.delete(nodeId);
     state.customSizes.delete(nodeId);
-    if (state.selected && state.selected.kind === "node" && state.selected.id === nodeId) {
-      state.selected = null;
-    }
+    state.rotations.delete(nodeId);
+    state.selection = state.selection.filter((s) => !(s.kind === "node" && s.id === nodeId));
     if (state.diagram.nodes.length > 0) {
       computeLayout(state.diagram, true);
     } else {
@@ -667,49 +865,195 @@
       state.nodesById = new Map();
       state.edges = [];
     }
-    drawBoard();
-    syncEmptyState();
   }
 
-  function deleteEdgeByIndex(index) {
+  function deleteEdgeByIndex(index, push = true) {
     if (!state.diagram) return;
-    pushHistory();
+    if (push) pushHistory();
     state.diagram.edges.splice(index, 1);
-    if (state.selected && state.selected.kind === "edge" && state.selected.id === index) {
-      state.selected = null;
-    }
+    state.selection = state.selection.filter((s) => !(s.kind === "edge" && s.id === index));
     computeLayout(state.diagram, true);
-    drawBoard();
   }
 
-  function deleteAnnotationById(id) {
-    pushHistory();
+  function deleteAnnotationById(id, push = true) {
+    if (push) pushHistory();
     state.annotations = state.annotations.filter((a) => a.id !== id);
-    if (state.selected && state.selected.kind === "annotation" && state.selected.id === id) {
-      state.selected = null;
+    state.selection = state.selection.filter((s) => !(s.kind === "annotation" && s.id === id));
+  }
+
+  function eraseAtPoint(pt) {
+    const tol = Math.max(10, state.viewBox.w / 95);
+    let erased = false;
+
+    const ensureHistory = () => {
+      if (!state.erasePushed) {
+        pushHistory();
+        state.erasePushed = true;
+      }
+    };
+
+    // 1. Check annotations top-to-bottom
+    for (let i = state.annotations.length - 1; i >= 0; i -= 1) {
+      const item = state.annotations[i];
+      let hit = false;
+      if (item.type === "line" || item.type === "arrow") {
+        const b = getAnnotationBounds(item);
+        const cx = b.x + b.w / 2;
+        const cy = b.y + b.h / 2;
+        const localPt = rotateVec(pt.x - cx, pt.y - cy, -(item.rotation || 0));
+        const p1 = { x: item.x1 - cx, y: item.y1 - cy };
+        const p2 = { x: item.x2 - cx, y: item.y2 - cy };
+        hit = distPointToSegment(localPt, p1, p2) <= tol;
+      } else if (item.type === "pen" && item.points.length >= 2) {
+        const b = getAnnotationBounds(item);
+        const cx = b.x + b.w / 2;
+        const cy = b.y + b.h / 2;
+        const localPt = rotateVec(pt.x - cx, pt.y - cy, -(item.rotation || 0));
+        for (let k = 1; k < item.points.length; k += 1) {
+          const p1 = { x: item.points[k - 1].x - cx, y: item.points[k - 1].y - cy };
+          const p2 = { x: item.points[k].x - cx, y: item.points[k].y - cy };
+          if (distPointToSegment(localPt, p1, p2) <= tol) {
+            hit = true;
+            break;
+          }
+        }
+      } else {
+        const box = getElementBox({ kind: "annotation", id: item.id });
+        if (box && isPointInBox(pt, box, tol)) hit = true;
+      }
+      if (hit) {
+        ensureHistory();
+        deleteAnnotationById(item.id, false);
+        erased = true;
+        break;
+      }
     }
-    drawBoard();
-    syncEmptyState();
+
+    // 2. Check nodes (both outline and interior)
+    if (!erased) {
+      const nodes = Array.from(state.nodesById.values()).reverse();
+      for (const node of nodes) {
+        const box = { cx: node.x, cy: node.y, w: node.width, h: node.height, rotation: node.rotation || 0 };
+        if (isPointInBox(pt, box, tol)) {
+          ensureHistory();
+          deleteNodeById(node.id, false);
+          erased = true;
+          break;
+        }
+      }
+    }
+
+    // 3. Check diagram edges
+    if (!erased) {
+      for (let i = state.edges.length - 1; i >= 0; i -= 1) {
+        const pts = getEdgePoints(state.edges[i]);
+        if (!pts || pts.length < 2) continue;
+        let hit = false;
+        for (let k = 1; k < pts.length; k += 1) {
+          if (distPointToSegment(pt, pts[k - 1], pts[k]) <= tol) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) {
+          ensureHistory();
+          deleteEdgeByIndex(state.edges[i].index, false);
+          erased = true;
+          break;
+        }
+      }
+    }
+
+    if (erased) {
+      drawBoard();
+    }
   }
 
   function deleteSelected() {
-    if (!state.selected) return;
-    const { kind, id } = state.selected;
-    if (kind === "node") deleteNodeById(id);
-    else if (kind === "edge") deleteEdgeByIndex(id);
-    else if (kind === "annotation") deleteAnnotationById(id);
+    if (state.selection.length === 0) return;
+    pushHistory();
+    const toDelete = [...state.selection];
+    clearSelection();
+
+    const edgeIndices = toDelete
+      .filter((s) => s.kind === "edge")
+      .map((s) => s.id)
+      .sort((a, b) => b - a);
+    for (const idx of edgeIndices) {
+      deleteEdgeByIndex(idx, false);
+    }
+    for (const item of toDelete) {
+      if (item.kind === "node") deleteNodeById(item.id, false);
+      else if (item.kind === "annotation") deleteAnnotationById(item.id, false);
+    }
+    drawBoard();
+  }
+
+  function captureInitialDragItems() {
+    return state.selection
+      .filter((s) => s.kind === "node" || s.kind === "annotation")
+      .map((ref) => {
+        if (ref.kind === "node") {
+          const n = state.nodesById.get(ref.id);
+          if (!n) return null;
+          return {
+            kind: "node",
+            id: n.id,
+            cx: n.x,
+            cy: n.y,
+            w: n.width,
+            h: n.height,
+            rotation: n.rotation || 0,
+          };
+        }
+        const a = state.annotations.find((item) => item.id === ref.id);
+        if (!a) return null;
+        const b = getAnnotationBounds(a);
+        return {
+          kind: "annotation",
+          id: a.id,
+          type: a.type,
+          cx: b.x + b.w / 2,
+          cy: b.y + b.h / 2,
+          w: b.w,
+          h: b.h,
+          rotation: a.rotation || 0,
+          fontSize: a.fontSize || 16,
+          x1: a.x1,
+          y1: a.y1,
+          x2: a.x2,
+          y2: a.y2,
+          points: Array.isArray(a.points) ? a.points.map((p) => ({ ...p })) : null,
+        };
+      })
+      .filter(Boolean);
+  }
+
+  function startSelectionDrag(ev, pt) {
+    state.dragSelection = true;
+    state.dragMoved = false;
+    state.dragStartPt = pt;
+    state.dragInitialItems = captureInitialDragItems();
+    board.setPointerCapture(ev.pointerId);
   }
 
   function drawAnnotationsLayer(rc, annotationsLayer) {
     for (const item of state.annotations) {
       const seed = seedFor(item.id);
-      const g = createSvgEl("g", {
+      const b = getAnnotationBounds(item);
+      const cx = b.x + b.w / 2;
+      const cy = b.y + b.h / 2;
+      const rot = item.rotation || 0;
+      const gAttrs = {
         class: "annotation-item",
         "data-annotation-id": item.id,
-      });
+      };
+      if (rot) {
+        gAttrs.transform = `rotate(${rot} ${cx} ${cy})`;
+      }
+      const g = createSvgEl("g", gAttrs);
 
       if (item.type === "line" || item.type === "arrow") {
-        // Wide invisible hit target for easy selection/erasing
         g.appendChild(
           createSvgEl("line", {
             x1: item.x1,
@@ -717,7 +1061,7 @@
             x2: item.x2,
             y2: item.y2,
             stroke: "transparent",
-            "stroke-width": 14,
+            "stroke-width": 18,
           })
         );
         g.appendChild(
@@ -739,7 +1083,7 @@
               points: pts.map((p) => p.join(",")).join(" "),
               fill: "none",
               stroke: "transparent",
-              "stroke-width": 14,
+              "stroke-width": 18,
             })
           );
           g.appendChild(
@@ -752,7 +1096,7 @@
           );
         }
       } else if (item.type === "text") {
-        const b = getAnnotationBounds(item);
+        const fontSize = item.fontSize || 16;
         g.appendChild(
           createSvgEl("rect", {
             x: b.x,
@@ -760,16 +1104,29 @@
             width: b.w,
             height: b.h,
             fill: "transparent",
+            stroke: "transparent",
+            "stroke-width": 14,
           })
         );
         const lines = wrapLabel(item.text || "Text", 28);
-        renderTextLines(g, item.x, item.y, lines, 21, "annotation-label");
+        renderTextLines(g, item.x, item.y, lines, Math.round(fontSize * 1.32), "annotation-label", fontSize);
       } else if (item.type === "note") {
         const w = item.w || 168;
         const h = item.h || 124;
         const x = item.x - w / 2;
         const y = item.y - h / 2;
         const fold = 18;
+        g.appendChild(
+          createSvgEl("rect", {
+            x,
+            y,
+            width: w,
+            height: h,
+            fill: "transparent",
+            stroke: "transparent",
+            "stroke-width": 16,
+          })
+        );
         g.appendChild(
           rc.rectangle(x, y, w, h, {
             fill: item.color || "#fef08a",
@@ -794,40 +1151,18 @@
         renderTextLines(g, item.x, item.y, lines, 19, "node-label");
       }
 
-      if (state.selected && state.selected.kind === "annotation" && state.selected.id === item.id) {
-        const b = getAnnotationBounds(item);
-        g.appendChild(
-          createSvgEl("rect", {
-            x: b.x - 5,
-            y: b.y - 5,
-            width: b.w + 10,
-            height: b.h + 10,
-            rx: 6,
-            class: "selection-box",
-          })
-        );
-      }
-
       g.addEventListener("pointerdown", (ev) => {
         if (ev.button !== 0 || state.spacePressed || state.activeTool === "hand") return;
-        if (state.activeTool === "eraser") {
-          ev.stopPropagation();
-          deleteAnnotationById(item.id);
-          return;
-        }
+        if (state.activeTool === "eraser") return;
         if (state.activeTool !== "select") return;
         ev.stopPropagation();
-        state.selected = { kind: "annotation", id: item.id };
+        if (ev.shiftKey) {
+          toggleSelection("annotation", item.id);
+        } else if (!isSelected("annotation", item.id)) {
+          setSingleSelection("annotation", item.id);
+        }
         const pt = clientToSvg(ev.clientX, ev.clientY);
-        const anchor = item.type === "line" || item.type === "arrow"
-          ? { x: item.x1, y: item.y1 }
-          : item.type === "pen"
-            ? item.points[0] || pt
-            : { x: item.x, y: item.y };
-        state.dragAnnotationId = item.id;
-        state.dragMoved = false;
-        state.dragOffset = { x: anchor.x - pt.x, y: anchor.y - pt.y };
-        board.setPointerCapture(ev.pointerId);
+        startSelectionDrag(ev, pt);
         drawBoard();
       });
 
@@ -839,6 +1174,121 @@
 
       annotationsLayer.appendChild(g);
     }
+  }
+
+  function drawSelectionOverlay(overlayLayer) {
+    if (state.marquee) {
+      const x = Math.min(state.marquee.start.x, state.marquee.curr.x);
+      const y = Math.min(state.marquee.start.y, state.marquee.curr.y);
+      const w = Math.abs(state.marquee.curr.x - state.marquee.start.x);
+      const h = Math.abs(state.marquee.curr.y - state.marquee.start.y);
+      overlayLayer.appendChild(
+        createSvgEl("rect", { x, y, width: w, height: h, rx: 3, class: "marquee-rect" })
+      );
+    }
+
+    const box = getSelectionOverlayBox();
+    if (!box) return;
+
+    const pad = 7;
+    const x = box.cx - box.w / 2 - pad;
+    const y = box.cy - box.h / 2 - pad;
+    const w = box.w + pad * 2;
+    const h = box.h + pad * 2;
+    const rot = box.rotation || 0;
+    const handleSize = Math.max(7, Math.min(14, state.viewBox.w / 120));
+    const halfH = handleSize / 2;
+    const stemLen = Math.max(20, Math.min(34, state.viewBox.w / 42));
+
+    const gAttrs = { class: "selection-overlay" };
+    if (rot) {
+      gAttrs.transform = `rotate(${rot} ${box.cx} ${box.cy})`;
+    }
+    const g = createSvgEl("g", gAttrs);
+
+    g.appendChild(
+      createSvgEl("rect", {
+        x,
+        y,
+        width: w,
+        height: h,
+        rx: 4,
+        class: "selection-box",
+      })
+    );
+
+    // Rotation stem & knob above top-center
+    g.appendChild(
+      createSvgEl("line", {
+        x1: box.cx,
+        y1: y,
+        x2: box.cx,
+        y2: y - stemLen,
+        class: "selection-rotate-stem",
+      })
+    );
+    const rotateKnob = createSvgEl("circle", {
+      cx: box.cx,
+      cy: y - stemLen,
+      r: halfH + 1,
+      class: "selection-rotate-handle",
+      "data-handle": "rotate",
+    });
+    rotateKnob.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
+      ev.stopPropagation();
+      const pt = clientToSvg(ev.clientX, ev.clientY);
+      const startAngle = Math.atan2(pt.y - box.cy, pt.x - box.cx);
+      state.transform = {
+        mode: "rotate",
+        box: { ...box },
+        startAngle,
+        pushed: false,
+        items: captureInitialDragItems(),
+      };
+      board.setPointerCapture(ev.pointerId);
+    });
+    g.appendChild(rotateKnob);
+
+    const handles = [
+      { id: "nw", hx: x, hy: y },
+      { id: "n", hx: box.cx, hy: y },
+      { id: "ne", hx: x + w, hy: y },
+      { id: "e", hx: x + w, hy: box.cy },
+      { id: "se", hx: x + w, hy: y + h },
+      { id: "s", hx: box.cx, hy: y + h },
+      { id: "sw", hx: x, hy: y + h },
+      { id: "w", hx: x, hy: box.cy },
+    ];
+
+    for (const hd of handles) {
+      const rect = createSvgEl("rect", {
+        x: hd.hx - halfH,
+        y: hd.hy - halfH,
+        width: handleSize,
+        height: handleSize,
+        rx: 2,
+        class: "selection-handle",
+        "data-handle": hd.id,
+      });
+      rect.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0) return;
+        ev.stopPropagation();
+        const pt = clientToSvg(ev.clientX, ev.clientY);
+        state.transform = {
+          mode: "resize",
+          handle: hd.id,
+          box: { ...box },
+          startPt: pt,
+          pushed: false,
+          items: captureInitialDragItems(),
+        };
+        board.setPointerCapture(ev.pointerId);
+      });
+      g.appendChild(rect);
+    }
+
+    overlayLayer.appendChild(g);
   }
 
   function drawDraftPreview(rc, previewLayer) {
@@ -885,34 +1335,23 @@
     while (board.firstChild) {
       board.removeChild(board.firstChild);
     }
-    if (!hasAnyContent() && !state.draft) return;
+    if (!hasAnyContent() && !state.draft && !state.marquee) return;
 
     const rc = window.rough.svg(board);
     const edgesLayer = createSvgEl("g", { class: "edges-layer" });
     const nodesLayer = createSvgEl("g", { class: "nodes-layer" });
     const annotationsLayer = createSvgEl("g", { class: "annotations-layer" });
     const previewLayer = createSvgEl("g", { class: "preview-layer" });
+    const overlayLayer = createSvgEl("g", { class: "selection-layer" });
 
     for (const edge of state.edges) {
-      const src = state.nodesById.get(edge.from);
-      const dst = state.nodesById.get(edge.to);
-      if (!src || !dst) continue;
-
-      let pts;
-      if (src.moved || dst.moved || edge.points.length < 2) {
-        const start = intersectBoundary(src, dst);
-        const end = intersectBoundary(dst, src);
-        pts = [start, end];
-      } else {
-        pts = edge.points.map((p) => ({ x: p.x, y: p.y }));
-        pts[0] = intersectBoundary(src, pts[1]);
-        pts[pts.length - 1] = intersectBoundary(dst, pts[pts.length - 2]);
-      }
+      const pts = getEdgePoints(edge);
+      if (!pts) continue;
 
       const seed = seedFor(edge.key);
       const linePairs = pts.map((p) => [p.x, p.y]);
-      const isSelected = state.selected && state.selected.kind === "edge" && state.selected.id === edge.index;
-      const strokeColor = isSelected ? "#2563eb" : "#334155";
+      const selected = isSelected("edge", edge.index);
+      const strokeColor = selected ? "#2563eb" : "#334155";
       const edgeGroup = createSvgEl("g", { class: "edge-group", "data-edge-index": edge.index });
 
       edgeGroup.appendChild(
@@ -920,13 +1359,13 @@
           points: linePairs.map((p) => p.join(",")).join(" "),
           fill: "none",
           stroke: "transparent",
-          "stroke-width": 14,
+          "stroke-width": 18,
         })
       );
       edgeGroup.appendChild(
         rc.linearPath(linePairs, {
           stroke: strokeColor,
-          strokeWidth: isSelected ? 2.6 : 1.9,
+          strokeWidth: selected ? 2.6 : 1.9,
           roughness: 1.2,
           seed,
         })
@@ -954,7 +1393,7 @@
             rx: 8,
             ry: 8,
             fill: "#fdfdfb",
-            stroke: isSelected ? "#3b82f6" : "#e2e8f0",
+            stroke: selected ? "#3b82f6" : "#e2e8f0",
             "stroke-width": 1,
           })
         );
@@ -970,14 +1409,14 @@
 
       edgeGroup.addEventListener("pointerdown", (ev) => {
         if (ev.button !== 0 || state.spacePressed || state.activeTool === "hand") return;
-        if (state.activeTool === "eraser") {
-          ev.stopPropagation();
-          deleteEdgeByIndex(edge.index);
-          return;
-        }
+        if (state.activeTool === "eraser") return;
         if (state.activeTool !== "select") return;
         ev.stopPropagation();
-        state.selected = { kind: "edge", id: edge.index };
+        if (ev.shiftKey) {
+          toggleSelection("edge", edge.index);
+        } else {
+          setSingleSelection("edge", edge.index);
+        }
         drawBoard();
       });
 
@@ -994,6 +1433,7 @@
       const y = node.y - node.height / 2;
       const w = node.width;
       const h = node.height;
+      const rot = node.rotation || 0;
       const opts = {
         fill: node.color || "#eef2ff",
         fillStyle: "hachure",
@@ -1005,10 +1445,53 @@
         seed: seedFor(node.id),
       };
 
-      const g = createSvgEl("g", {
+      const gAttrs = {
         class: "node-group",
         "data-node-id": node.id,
-      });
+      };
+      if (rot) {
+        gAttrs.transform = `rotate(${rot} ${node.x} ${node.y})`;
+      }
+      const g = createSvgEl("g", gAttrs);
+
+      // Transparent filled & wide-stroked hit-target so outline AND interior are easy to click/erase
+      let hitEl;
+      if (node.shape === "circle") {
+        hitEl = createSvgEl("ellipse", {
+          cx: node.x,
+          cy: node.y,
+          rx: w / 2,
+          ry: h / 2,
+          fill: "transparent",
+          stroke: "transparent",
+          "stroke-width": 16,
+        });
+      } else if (node.shape === "diamond") {
+        hitEl = createSvgEl("polygon", {
+          points: `${node.x},${y} ${x + w},${node.y} ${node.x},${y + h} ${x},${node.y}`,
+          fill: "transparent",
+          stroke: "transparent",
+          "stroke-width": 16,
+        });
+      } else if (node.shape === "pill") {
+        hitEl = createSvgEl("path", {
+          d: pillPath(x, y, w, h),
+          fill: "transparent",
+          stroke: "transparent",
+          "stroke-width": 16,
+        });
+      } else {
+        hitEl = createSvgEl("rect", {
+          x,
+          y,
+          width: w,
+          height: h,
+          fill: "transparent",
+          stroke: "transparent",
+          "stroke-width": 16,
+        });
+      }
+      g.appendChild(hitEl);
 
       let shapeEl;
       if (node.shape === "circle") {
@@ -1032,38 +1515,18 @@
 
       renderTextLines(g, node.x, node.y, node.lines, 19, "node-label");
 
-      if (state.selected && state.selected.kind === "node" && state.selected.id === node.id) {
-        g.appendChild(
-          createSvgEl("rect", {
-            x: x - 6,
-            y: y - 6,
-            width: w + 12,
-            height: h + 12,
-            rx: 8,
-            class: "selection-box",
-          })
-        );
-      }
-
       g.addEventListener("pointerdown", (ev) => {
         if (ev.button !== 0 || state.spacePressed || state.activeTool === "hand") return;
-        if (state.activeTool === "eraser") {
-          ev.stopPropagation();
-          deleteNodeById(node.id);
-          return;
-        }
-        if (state.activeTool === "arrow") {
-          // Let board pointerdown start an arrow starting from this node
-          return;
-        }
+        if (state.activeTool === "eraser" || state.activeTool === "arrow") return;
         if (state.activeTool !== "select") return;
         ev.stopPropagation();
+        if (ev.shiftKey) {
+          toggleSelection("node", node.id);
+        } else if (!isSelected("node", node.id)) {
+          setSingleSelection("node", node.id);
+        }
         const pt = clientToSvg(ev.clientX, ev.clientY);
-        state.selected = { kind: "node", id: node.id };
-        state.dragNodeId = node.id;
-        state.dragMoved = false;
-        state.dragOffset = { x: node.x - pt.x, y: node.y - pt.y };
-        board.setPointerCapture(ev.pointerId);
+        startSelectionDrag(ev, pt);
         drawBoard();
       });
 
@@ -1077,11 +1540,13 @@
 
     drawAnnotationsLayer(rc, annotationsLayer);
     drawDraftPreview(rc, previewLayer);
+    drawSelectionOverlay(overlayLayer);
 
     board.appendChild(edgesLayer);
     board.appendChild(nodesLayer);
     board.appendChild(annotationsLayer);
     board.appendChild(previewLayer);
+    board.appendChild(overlayLayer);
   }
 
   function applyViewBox() {
@@ -1095,17 +1560,26 @@
     let maxX = -Infinity;
     let maxY = -Infinity;
     for (const node of state.nodesById.values()) {
-      minX = Math.min(minX, node.x - node.width / 2);
-      minY = Math.min(minY, node.y - node.height / 2);
-      maxX = Math.max(maxX, node.x + node.width / 2);
-      maxY = Math.max(maxY, node.y + node.height / 2);
+      const aabb = getAxisAlignedBoundsForBox({
+        cx: node.x,
+        cy: node.y,
+        w: node.width,
+        h: node.height,
+        rotation: node.rotation || 0,
+      });
+      minX = Math.min(minX, aabb.minX);
+      minY = Math.min(minY, aabb.minY);
+      maxX = Math.max(maxX, aabb.maxX);
+      maxY = Math.max(maxY, aabb.maxY);
     }
     for (const item of state.annotations) {
-      const b = getAnnotationBounds(item);
-      minX = Math.min(minX, b.x);
-      minY = Math.min(minY, b.y);
-      maxX = Math.max(maxX, b.x + b.w);
-      maxY = Math.max(maxY, b.y + b.h);
+      const box = getElementBox({ kind: "annotation", id: item.id });
+      if (!box) continue;
+      const aabb = getAxisAlignedBoundsForBox(box);
+      minX = Math.min(minX, aabb.minX);
+      minY = Math.min(minY, aabb.minY);
+      maxX = Math.max(maxX, aabb.maxX);
+      maxY = Math.max(maxY, aabb.maxY);
     }
     if (!Number.isFinite(minX)) {
       return { x: 0, y: 0, w: 800, h: 600 };
@@ -1163,12 +1637,8 @@
   function findNodeAt(pt) {
     const nodes = Array.from(state.nodesById.values()).reverse();
     for (const n of nodes) {
-      if (
-        pt.x >= n.x - n.width / 2 &&
-        pt.x <= n.x + n.width / 2 &&
-        pt.y >= n.y - n.height / 2 &&
-        pt.y <= n.y + n.height / 2
-      ) {
+      const box = { cx: n.x, cy: n.y, w: n.width, h: n.height, rotation: n.rotation || 0 };
+      if (isPointInBox(pt, box, 4)) {
         return n;
       }
     }
@@ -1220,7 +1690,6 @@
       if (target.kind === "annotation" && target.removeIfEmpty) {
         state.annotations = state.annotations.filter((a) => a.id !== target.id);
         drawBoard();
-        syncEmptyState();
       }
       return;
     }
@@ -1251,7 +1720,6 @@
           item.text = value || (item.type === "note" ? "Note" : "Text");
         }
         drawBoard();
-        syncEmptyState();
       }
     }
   }
@@ -1269,11 +1737,9 @@
 
   function loadDiagram(rawPayload, { preserveManual = true, autoFit = true, keepError = false } = {}) {
     if (!keepError) clearError();
-    emptyState.hidden = true;
     const normalized = normalizePayload(rawPayload);
     computeLayout(normalized, preserveManual);
     drawBoard();
-    syncEmptyState();
     if (autoFit) {
       fitView();
     }
@@ -1283,7 +1749,7 @@
     if (!hasAnyContent()) return null;
     const bounds = getDiagramBounds();
     const clone = board.cloneNode(true);
-    clone.querySelectorAll(".selection-box, .preview-layer").forEach((el) => el.remove());
+    clone.querySelectorAll(".selection-layer, .selection-box, .preview-layer").forEach((el) => el.remove());
     clone.setAttribute("xmlns", SVG_NS);
     clone.setAttribute("width", String(Math.ceil(bounds.w)));
     clone.setAttribute("height", String(Math.ceil(bounds.h)));
@@ -1411,10 +1877,151 @@
     openStream();
   }
 
+  function applyTransformMove(pt, ev) {
+    const tr = state.transform;
+    if (!tr) return;
+    if (!tr.pushed) {
+      pushHistory();
+      tr.pushed = true;
+    }
+
+    if (tr.mode === "rotate") {
+      const currAngle = Math.atan2(pt.y - tr.box.cy, pt.x - tr.box.cx);
+      let deltaDeg = ((currAngle - tr.startAngle) * 180) / Math.PI;
+      if (ev.shiftKey && tr.items.length === 1) {
+        const targetRot = Math.round((tr.items[0].rotation + deltaDeg) / 15) * 15;
+        deltaDeg = targetRot - tr.items[0].rotation;
+      }
+
+      for (const init of tr.items) {
+        const rel = rotateVec(init.cx - tr.box.cx, init.cy - tr.box.cy, deltaDeg);
+        const newCx = tr.box.cx + rel.x;
+        const newCy = tr.box.cy + rel.y;
+        const nextRot = ((init.rotation + deltaDeg) % 360 + 360) % 360;
+
+        if (init.kind === "node") {
+          const node = state.nodesById.get(init.id);
+          if (node) {
+            node.x = newCx;
+            node.y = newCy;
+            node.moved = true;
+            node.rotation = nextRot;
+            state.manualPositions.set(init.id, { x: newCx, y: newCy });
+            state.rotations.set(init.id, nextRot);
+          }
+        } else {
+          const item = state.annotations.find((a) => a.id === init.id);
+          if (item) {
+            item.rotation = nextRot;
+            const shiftX = newCx - init.cx;
+            const shiftY = newCy - init.cy;
+            if (item.type === "line" || item.type === "arrow") {
+              item.x1 = init.x1 + shiftX;
+              item.y1 = init.y1 + shiftY;
+              item.x2 = init.x2 + shiftX;
+              item.y2 = init.y2 + shiftY;
+            } else if (item.type === "pen" && init.points) {
+              item.points = init.points.map((p) => ({ x: p.x + shiftX, y: p.y + shiftY }));
+            } else {
+              item.x = newCx;
+              item.y = newCy;
+            }
+          }
+        }
+      }
+      drawBoard();
+      return;
+    }
+
+    if (tr.mode === "resize") {
+      const b = tr.box;
+      const localDelta = rotateVec(pt.x - tr.startPt.x, pt.y - tr.startPt.y, -(b.rotation || 0));
+      let left = -b.w / 2;
+      let right = b.w / 2;
+      let top = -b.h / 2;
+      let bottom = b.h / 2;
+      const h = tr.handle;
+
+      if (h.includes("w")) left += localDelta.x;
+      if (h.includes("e")) right += localDelta.x;
+      if (h.includes("n")) top += localDelta.y;
+      if (h.includes("s")) bottom += localDelta.y;
+
+      const minW = 36;
+      const minH = 28;
+      if (right - left < minW) {
+        if (h.includes("w")) left = right - minW;
+        else right = left + minW;
+      }
+      if (bottom - top < minH) {
+        if (h.includes("n")) top = bottom - minH;
+        else bottom = top + minH;
+      }
+
+      const newW = right - left;
+      const newH = bottom - top;
+      const scaleX = newW / Math.max(1, b.w);
+      const scaleY = newH / Math.max(1, b.h);
+      const localCenterShift = rotateVec((left + right) / 2, (top + bottom) / 2, b.rotation || 0);
+      const newBoxCx = b.cx + localCenterShift.x;
+      const newBoxCy = b.cy + localCenterShift.y;
+
+      for (const init of tr.items) {
+        const rel = rotateVec(init.cx - b.cx, init.cy - b.cy, -(b.rotation || 0));
+        const scaledRel = rotateVec(rel.x * scaleX, rel.y * scaleY, b.rotation || 0);
+        const itemCx = newBoxCx + scaledRel.x;
+        const itemCy = newBoxCy + scaledRel.y;
+
+        if (init.kind === "node") {
+          const node = state.nodesById.get(init.id);
+          if (node) {
+            const w = Math.max(48, Math.round(init.w * scaleX));
+            const hPx = Math.max(36, Math.round(init.h * scaleY));
+            node.x = itemCx;
+            node.y = itemCy;
+            node.width = w;
+            node.height = hPx;
+            node.moved = true;
+            state.manualPositions.set(init.id, { x: itemCx, y: itemCy });
+            state.customSizes.set(init.id, { w, h: hPx });
+          }
+        } else {
+          const item = state.annotations.find((a) => a.id === init.id);
+          if (!item) continue;
+          if (item.type === "note") {
+            item.x = itemCx;
+            item.y = itemCy;
+            item.w = Math.max(80, Math.round(init.w * scaleX));
+            item.h = Math.max(60, Math.round(init.h * scaleY));
+          } else if (item.type === "text") {
+            item.x = itemCx;
+            item.y = itemCy;
+            item.fontSize = Math.max(10, Math.min(72, Math.round(init.fontSize * Math.max(scaleX, scaleY))));
+          } else if (item.type === "line" || item.type === "arrow") {
+            const p1 = rotateVec(init.x1 - b.cx, init.y1 - b.cy, -(b.rotation || 0));
+            const p2 = rotateVec(init.x2 - b.cx, init.y2 - b.cy, -(b.rotation || 0));
+            const w1 = rotateVec(p1.x * scaleX, p1.y * scaleY, b.rotation || 0);
+            const w2 = rotateVec(p2.x * scaleX, p2.y * scaleY, b.rotation || 0);
+            item.x1 = newBoxCx + w1.x;
+            item.y1 = newBoxCy + w1.y;
+            item.x2 = newBoxCx + w2.x;
+            item.y2 = newBoxCy + w2.y;
+          } else if (item.type === "pen" && init.points) {
+            item.points = init.points.map((p) => {
+              const lp = rotateVec(p.x - b.cx, p.y - b.cy, -(b.rotation || 0));
+              const wp = rotateVec(lp.x * scaleX, lp.y * scaleY, b.rotation || 0);
+              return { x: newBoxCx + wp.x, y: newBoxCy + wp.y };
+            });
+          }
+        }
+      }
+      drawBoard();
+    }
+  }
+
   board.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0 && ev.button !== 1) return;
     if (state.editingTarget) commitInlineEditor(false);
-    emptyState.hidden = true;
     const pt = clientToSvg(ev.clientX, ev.clientY);
 
     if (ev.button === 1 || state.spacePressed || state.activeTool === "hand") {
@@ -1426,20 +2033,21 @@
       return;
     }
 
-    if (state.activeTool === "select") {
-      if (state.selected) {
-        state.selected = null;
-        drawBoard();
-      }
-      state.isPanning = true;
-      state.panStartClient = { x: ev.clientX, y: ev.clientY };
-      state.panStartViewBox = { x: state.viewBox.x, y: state.viewBox.y };
-      board.classList.add("is-panning");
+    if (state.activeTool === "eraser") {
+      state.erasingActive = true;
+      state.erasePushed = false;
+      eraseAtPoint(pt);
       board.setPointerCapture(ev.pointerId);
       return;
     }
 
-    if (state.activeTool === "eraser") {
+    if (state.activeTool === "select") {
+      if (!ev.shiftKey) {
+        clearSelection();
+      }
+      state.marquee = { start: pt, curr: pt };
+      board.setPointerCapture(ev.pointerId);
+      drawBoard();
       return;
     }
 
@@ -1456,53 +2064,61 @@
   });
 
   board.addEventListener("pointermove", (ev) => {
-    if (state.dragNodeId) {
-      const node = state.nodesById.get(state.dragNodeId);
-      if (!node) return;
+    const pt = clientToSvg(ev.clientX, ev.clientY);
+
+    if (state.erasingActive) {
+      eraseAtPoint(pt);
+      return;
+    }
+
+    if (state.transform) {
+      applyTransformMove(pt, ev);
+      return;
+    }
+
+    if (state.dragSelection) {
       if (!state.dragMoved) {
+        if (Math.hypot(pt.x - state.dragStartPt.x, pt.y - state.dragStartPt.y) < 1.5) return;
         pushHistory();
         state.dragMoved = true;
       }
-      const pt = clientToSvg(ev.clientX, ev.clientY);
-      node.x = pt.x + state.dragOffset.x;
-      node.y = pt.y + state.dragOffset.y;
-      node.moved = true;
-      state.manualPositions.set(node.id, { x: node.x, y: node.y });
+      const dx = pt.x - state.dragStartPt.x;
+      const dy = pt.y - state.dragStartPt.y;
+      for (const init of state.dragInitialItems) {
+        if (init.kind === "node") {
+          const node = state.nodesById.get(init.id);
+          if (!node) continue;
+          node.x = init.cx + dx;
+          node.y = init.cy + dy;
+          node.moved = true;
+          state.manualPositions.set(init.id, { x: node.x, y: node.y });
+        } else {
+          const item = state.annotations.find((a) => a.id === init.id);
+          if (!item) continue;
+          if (item.type === "line" || item.type === "arrow") {
+            item.x1 = init.x1 + dx;
+            item.y1 = init.y1 + dy;
+            item.x2 = init.x2 + dx;
+            item.y2 = init.y2 + dy;
+          } else if (item.type === "pen" && init.points) {
+            item.points = init.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+          } else {
+            item.x = init.cx + dx;
+            item.y = init.cy + dy;
+          }
+        }
+      }
       drawBoard();
       return;
     }
 
-    if (state.dragAnnotationId) {
-      const item = state.annotations.find((a) => a.id === state.dragAnnotationId);
-      if (!item) return;
-      if (!state.dragMoved) {
-        pushHistory();
-        state.dragMoved = true;
-      }
-      const pt = clientToSvg(ev.clientX, ev.clientY);
-      const nextX = pt.x + state.dragOffset.x;
-      const nextY = pt.y + state.dragOffset.y;
-      if (item.type === "line" || item.type === "arrow") {
-        const dx = nextX - item.x1;
-        const dy = nextY - item.y1;
-        item.x1 += dx;
-        item.y1 += dy;
-        item.x2 += dx;
-        item.y2 += dy;
-      } else if (item.type === "pen" && item.points.length) {
-        const dx = nextX - item.points[0].x;
-        const dy = nextY - item.points[0].y;
-        item.points = item.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
-      } else {
-        item.x = nextX;
-        item.y = nextY;
-      }
+    if (state.marquee) {
+      state.marquee.curr = pt;
       drawBoard();
       return;
     }
 
     if (state.draft) {
-      const pt = clientToSvg(ev.clientX, ev.clientY);
       state.draft.curr = pt;
       if (state.draft.tool === "pen") {
         const prev = state.draft.points[state.draft.points.length - 1];
@@ -1524,6 +2140,44 @@
       applyViewBox();
     }
   });
+
+  function finalizeMarquee() {
+    const m = state.marquee;
+    state.marquee = null;
+    if (!m) return;
+    const minX = Math.min(m.start.x, m.curr.x);
+    const minY = Math.min(m.start.y, m.curr.y);
+    const maxX = Math.max(m.start.x, m.curr.x);
+    const maxY = Math.max(m.start.y, m.curr.y);
+    if (maxX - minX < 4 && maxY - minY < 4) {
+      drawBoard();
+      return;
+    }
+
+    const hits = [];
+    for (const node of state.nodesById.values()) {
+      const aabb = getAxisAlignedBoundsForBox({
+        cx: node.x,
+        cy: node.y,
+        w: node.width,
+        h: node.height,
+        rotation: node.rotation || 0,
+      });
+      if (aabb.maxX >= minX && aabb.minX <= maxX && aabb.maxY >= minY && aabb.minY <= maxY) {
+        hits.push({ kind: "node", id: node.id });
+      }
+    }
+    for (const item of state.annotations) {
+      const box = getElementBox({ kind: "annotation", id: item.id });
+      if (!box) continue;
+      const aabb = getAxisAlignedBoundsForBox(box);
+      if (aabb.maxX >= minX && aabb.minX <= maxX && aabb.maxY >= minY && aabb.minY <= maxY) {
+        hits.push({ kind: "annotation", id: item.id });
+      }
+    }
+    state.selection = hits;
+    drawBoard();
+  }
 
   function finalizeDraft() {
     const d = state.draft;
@@ -1557,9 +2211,8 @@
         });
       }
       computeLayout(state.diagram, true);
-      state.selected = { kind: "node", id };
+      setSingleSelection("node", id);
       drawBoard();
-      syncEmptyState();
       openInlineEditor({ kind: "node", id });
     } else if (d.tool === "arrow") {
       const endNode = findNodeAt(d.curr);
@@ -1567,7 +2220,7 @@
         pushHistory();
         state.diagram.edges.push({ from: d.startNodeId, to: endNode.id, label: "" });
         computeLayout(state.diagram, true);
-        state.selected = { kind: "edge", id: state.diagram.edges.length - 1 };
+        setSingleSelection("edge", state.diagram.edges.length - 1);
       } else if (dist >= 12) {
         pushHistory();
         const id = nextId("a");
@@ -1578,8 +2231,9 @@
           y1: d.start.y,
           x2: d.curr.x,
           y2: d.curr.y,
+          rotation: 0,
         });
-        state.selected = { kind: "annotation", id };
+        setSingleSelection("annotation", id);
       }
       drawBoard();
     } else if (d.tool === "line") {
@@ -1593,22 +2247,31 @@
           y1: d.start.y,
           x2: d.curr.x,
           y2: d.curr.y,
+          rotation: 0,
         });
-        state.selected = { kind: "annotation", id };
+        setSingleSelection("annotation", id);
       }
       drawBoard();
     } else if (d.tool === "pen") {
       if (d.points.length >= 2) {
         pushHistory();
         const id = nextId("p");
-        state.annotations.push({ id, type: "pen", points: d.points });
+        state.annotations.push({ id, type: "pen", points: d.points, rotation: 0 });
       }
       drawBoard();
     } else if (d.tool === "text") {
       pushHistory();
       const id = nextId("t");
-      state.annotations.push({ id, type: "text", x: d.start.x, y: d.start.y, text: "Text" });
-      state.selected = { kind: "annotation", id };
+      state.annotations.push({
+        id,
+        type: "text",
+        x: d.start.x,
+        y: d.start.y,
+        text: "Text",
+        fontSize: 16,
+        rotation: 0,
+      });
+      setSingleSelection("annotation", id);
       drawBoard();
       openInlineEditor({ kind: "annotation", id, removeIfEmpty: true });
     } else if (d.tool === "note") {
@@ -1623,24 +2286,31 @@
         h: dist > 30 ? Math.max(88, Math.round(Math.abs(dy))) : 124,
         text: "Note",
         color: state.activeColor === "#eef2ff" ? "#fef08a" : state.activeColor,
+        rotation: 0,
       });
-      state.selected = { kind: "annotation", id };
+      setSingleSelection("annotation", id);
       drawBoard();
       openInlineEditor({ kind: "annotation", id });
     }
 
-    syncEmptyState();
     if (!state.toolLocked && SINGLE_USE_TOOLS.has(d.tool)) {
       setActiveTool("select");
     }
   }
 
   function stopPointerInteraction() {
-    state.dragNodeId = null;
-    state.dragAnnotationId = null;
+    state.dragSelection = false;
+    state.dragStartPt = null;
+    state.dragInitialItems = [];
     state.dragMoved = false;
+    state.transform = null;
+    state.erasingActive = false;
+    state.erasePushed = false;
     state.isPanning = false;
     board.classList.remove("is-panning");
+    if (state.marquee) {
+      finalizeMarquee();
+    }
     if (state.draft) {
       finalizeDraft();
     }
@@ -1719,19 +2389,31 @@
       const color = btn.dataset.color;
       state.activeColor = color;
       swatchBtns.forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
-      if (state.selected && state.selected.kind === "node" && state.diagram) {
-        const rawNode = state.diagram.nodes.find((n) => n.id === state.selected.id);
-        if (rawNode) {
-          pushHistory();
-          rawNode.color = color;
-          computeLayout(state.diagram, true);
-          drawBoard();
+      if (state.selection.length > 0) {
+        let changed = false;
+        for (const sel of state.selection) {
+          if (sel.kind === "node" && state.diagram) {
+            const rawNode = state.diagram.nodes.find((n) => n.id === sel.id);
+            if (rawNode) {
+              if (!changed) {
+                pushHistory();
+                changed = true;
+              }
+              rawNode.color = color;
+            }
+          } else if (sel.kind === "annotation") {
+            const item = state.annotations.find((a) => a.id === sel.id);
+            if (item && item.type === "note") {
+              if (!changed) {
+                pushHistory();
+                changed = true;
+              }
+              item.color = color;
+            }
+          }
         }
-      } else if (state.selected && state.selected.kind === "annotation") {
-        const item = state.annotations.find((a) => a.id === state.selected.id);
-        if (item && item.type === "note") {
-          pushHistory();
-          item.color = color;
+        if (changed) {
+          if (state.diagram) computeLayout(state.diagram, true);
           drawBoard();
         }
       }
@@ -1791,17 +2473,60 @@
     }
   });
 
+  if (menuPasteLink && importDialog) {
+    menuPasteLink.addEventListener("click", () => {
+      closeMoreMenu();
+      if (importInput) importInput.value = "";
+      if (typeof importDialog.showModal === "function") {
+        importDialog.showModal();
+      } else {
+        importDialog.setAttribute("open", "");
+      }
+    });
+  }
+
+  if (btnImportApply && importInput) {
+    btnImportApply.addEventListener("click", () => {
+      try {
+        const { payload, truncated } = repairAndParseInput(importInput.value);
+        pushHistory();
+        state.manualPositions.clear();
+        state.customSizes.clear();
+        state.rotations.clear();
+        loadDiagram(payload, { preserveManual: false, autoFit: true, keepError: truncated });
+        if (truncated) {
+          showError("Imported partial diagram (input was truncated).", true);
+        }
+        if (typeof importDialog.close === "function") importDialog.close();
+      } catch (err) {
+        showError(`Could not import diagram: ${err.message}`);
+      }
+    });
+  }
+
   menuRelayout.addEventListener("click", () => {
     closeMoreMenu();
     if (!state.diagram || state.diagram.nodes.length === 0) return;
     pushHistory();
     state.manualPositions.clear();
     state.customSizes.clear();
+    state.rotations.clear();
     computeLayout(state.diagram, false);
     drawBoard();
     fitView();
     announce("Diagram auto-layout applied");
   });
+
+  if (menuLoadDemo) {
+    menuLoadDemo.addEventListener("click", () => {
+      closeMoreMenu();
+      pushHistory();
+      state.manualPositions.clear();
+      state.customSizes.clear();
+      state.rotations.clear();
+      loadDiagram(DEMO_DIAGRAM, { preserveManual: false, autoFit: true });
+    });
+  }
 
   menuClear.addEventListener("click", () => {
     closeMoreMenu();
@@ -1812,11 +2537,35 @@
     state.edges = [];
     state.manualPositions.clear();
     state.customSizes.clear();
+    state.rotations.clear();
     state.annotations = [];
-    state.selected = null;
+    clearSelection();
     drawBoard();
-    syncEmptyState();
     announce("Canvas cleared");
+  });
+
+  document.addEventListener("paste", (ev) => {
+    if (state.editingTarget) return;
+    const tag = document.activeElement ? document.activeElement.tagName : "";
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    const text = ev.clipboardData ? ev.clipboardData.getData("text/plain") : "";
+    if (!text || (!text.includes("?q=") && !text.includes("#d=") && !text.includes('"nodes"'))) return;
+    ev.preventDefault();
+    try {
+      const { payload, truncated } = repairAndParseInput(text);
+      pushHistory();
+      state.manualPositions.clear();
+      state.customSizes.clear();
+      state.rotations.clear();
+      loadDiagram(payload, { preserveManual: false, autoFit: true, keepError: truncated });
+      if (truncated) {
+        showError("Pasted link was truncated—loaded partial diagram.", true);
+      } else {
+        announce("Imported diagram from clipboard");
+      }
+    } catch (err) {
+      showError(`Clipboard paste failed: ${err.message}`);
+    }
   });
 
   document.addEventListener("keydown", (ev) => {
@@ -1843,14 +2592,14 @@
     }
 
     if (ev.key === "Escape") {
-      state.selected = null;
+      clearSelection();
       setActiveTool("select");
       drawBoard();
       return;
     }
 
     if (ev.key === "Delete" || ev.key === "Backspace") {
-      if (state.selected) {
+      if (state.selection.length > 0) {
         ev.preventDefault();
         deleteSelected();
       }
@@ -1902,10 +2651,25 @@
       cfgWebPrompt.textContent = [
         "When explaining concepts, processes, or study guides visually, output a StudySketch link using this exact format instead of raw SVG or ASCII art:",
         `[Open StudySketch](${origin}/?q=URL_ENCODED_JSON)`,
-        'JSON format: {"dir":"LR","nodes":[{"id":"1","label":"Short text","shape":"box","color":"#fef08a"}],"edges":[{"from":"1","to":"2","label":"verb"}]}',
-        "Shapes: box, circle, diamond, pill. Keep labels under 4 words. IMPORTANT: Percent-encode the entire JSON (spaces as %20, quotes as %22, # as %23) so there are zero raw spaces in the URL.",
+        'JSON format: {"dir":"LR","nodes":[{"id":"1","label":"Short+text","shape":"box","color":"%23fef08a"}],"edges":[{"from":"1","to":"2","label":"verb"}]}',
+        "Shapes: box, circle, diamond, pill. Keep labels under 4 words. CRITICAL: Never put raw spaces or # anywhere in the URL—replace spaces with + (e.g. API+Gateway) and # with %23.",
       ].join("\n");
     }
+  }
+
+  function installClosedByFallback(dialog) {
+    if (!dialog || "closedBy" in HTMLDialogElement.prototype) return;
+    const outside = (ev) => {
+      const r = dialog.getBoundingClientRect();
+      return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", (ev) => {
+      pressedOutside = outside(ev);
+    });
+    dialog.addEventListener("pointerup", (ev) => {
+      if (pressedOutside && outside(ev)) dialog.close();
+    });
   }
 
   if (btnConnect && connectDialog) {
@@ -1917,21 +2681,9 @@
         connectDialog.setAttribute("open", "");
       }
     });
-
-    if (!("closedBy" in HTMLDialogElement.prototype)) {
-      const outside = (ev) => {
-        const r = connectDialog.getBoundingClientRect();
-        return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
-      };
-      let pressedOutside = false;
-      connectDialog.addEventListener("pointerdown", (ev) => {
-        pressedOutside = outside(ev);
-      });
-      connectDialog.addEventListener("pointerup", (ev) => {
-        if (pressedOutside && outside(ev)) connectDialog.close();
-      });
-    }
+    installClosedByFallback(connectDialog);
   }
+  installClosedByFallback(importDialog);
 
   copyBtns.forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -1949,13 +2701,6 @@
         announce("Copy failed");
       }
     });
-  });
-
-  btnDemo.addEventListener("click", () => {
-    pushHistory();
-    state.manualPositions.clear();
-    state.customSizes.clear();
-    loadDiagram(DEMO_DIAGRAM, { preserveManual: false, autoFit: true });
   });
 
   function bootstrap() {
@@ -1978,15 +2723,12 @@
         loadDiagram(payload, { preserveManual: false, autoFit: true, keepError: truncated });
         if (truncated) {
           showError(
-            "Diagram URL was truncated (likely due to an unencoded space). Loaded partial diagram — add or edit nodes with the right-hand tools.",
+            "Link was cut off at an unencoded space. Copy the full link/message from AI and press ⌘V (or use ⋮ → Import Link / JSON) to load all nodes.",
             true
           );
         }
-      } else {
-        syncEmptyState();
       }
     } catch (err) {
-      syncEmptyState();
       showError(`Failed to load diagram: ${err.message}`);
     }
   }
@@ -1997,6 +2739,7 @@
       try {
         state.manualPositions.clear();
         state.customSizes.clear();
+        state.rotations.clear();
         loadDiagram(decodeHashPayload(hash), { preserveManual: false, autoFit: true });
       } catch (err) {
         showError(`Failed to decode diagram hash: ${err.message}`);

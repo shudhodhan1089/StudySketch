@@ -67,11 +67,11 @@ def generate_configs(output_dir: Path | None = None) -> list[Path]:
         "When explaining concepts, processes, or study guides visually, output a "
         "StudySketch link using this exact format instead of raw SVG or ASCII art:\n"
         f"[Open StudySketch]({board_url}/?q=URL_ENCODED_JSON)\n"
-        'JSON format: {"dir":"LR","nodes":[{"id":"1","label":"Short text",'
-        '"shape":"box","color":"#fef08a"}],"edges":[{"from":"1","to":"2","label":"verb"}]}\n'
+        'JSON format: {"dir":"LR","nodes":[{"id":"1","label":"Short+text",'
+        '"shape":"box","color":"%23fef08a"}],"edges":[{"from":"1","to":"2","label":"verb"}]}\n'
         "Shapes: box, circle, diamond, pill. Keep labels under 4 words. "
-        "IMPORTANT: Percent-encode the entire JSON (spaces as %20, quotes as %22, # as %23) "
-        "so there are zero raw spaces in the URL.\n"
+        "CRITICAL: Never put raw spaces or # anywhere in the URL—replace spaces with + "
+        "(e.g. API+Gateway) and # with %23.\n"
     )
     chatgpt_free_path = configs_dir / "chatgpt_free_web_custom_instruction.txt"
     chatgpt_free_path.write_text(chatgpt_free, encoding="utf-8")

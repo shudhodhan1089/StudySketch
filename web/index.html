@@ -145,7 +145,9 @@
           <button type="button" id="menu-undo" class="menu-item">Undo <span class="menu-shortcut">⌘Z</span></button>
           <button type="button" id="menu-redo" class="menu-item">Redo <span class="menu-shortcut">⇧⌘Z</span></button>
           <button type="button" id="menu-copy-link" class="menu-item">Copy Share Link (#d=)</button>
+          <button type="button" id="menu-paste-link" class="menu-item">Import Link / JSON</button>
           <button type="button" id="menu-relayout" class="menu-item">Auto-Layout Diagram</button>
+          <button type="button" id="menu-load-demo" class="menu-item">Load Sample Diagram</button>
           <button type="button" id="menu-clear" class="menu-item is-danger">Clear Canvas</button>
         </div>
       </div>
@@ -156,12 +158,6 @@
     <svg id="board" role="img" aria-label="StudySketch diagram canvas"></svg>
 
     <textarea id="inline-editor" class="inline-editor" hidden rows="2" aria-label="Edit label"></textarea>
-
-    <section id="empty-state" class="empty-card" aria-labelledby="empty-title" hidden>
-      <h1 id="empty-title">StudySketch</h1>
-      <p>Open a diagram from Claude, Gemini, or ChatGPT via a <code>#d=</code>, <code>?room=</code>, or <code>?q=</code> link—or sketch with the tools on the right.</p>
-      <button type="button" id="btn-demo" class="primary-btn">Load Demo Diagram</button>
-    </section>
 
     <div id="error-banner" class="error-banner" role="alert" hidden></div>
     <p id="ui-status" class="sr-only" role="status" aria-live="polite"></p>
@@ -205,6 +201,20 @@
           <button type="button" class="tool-btn copy-btn" data-copy-target="cfg-web-prompt">Copy</button>
         </div>
         <pre id="cfg-web-prompt" class="connect-code"></pre>
+      </div>
+    </dialog>
+
+    <dialog id="import-dialog" class="connect-dialog" closedby="any" aria-labelledby="import-title">
+      <div class="dialog-header">
+        <h1 id="import-title">Import Diagram Link or JSON</h1>
+        <form method="dialog">
+          <button type="submit" class="tool-btn" aria-label="Close dialog">Close</button>
+        </form>
+      </div>
+      <p class="dialog-lead">Paste a StudySketch URL (even a broken ChatGPT link with <code>&amp;utm_source=</code>), <code>#d=</code> token, or raw diagram JSON.</p>
+      <textarea id="import-input" class="import-textarea" rows="5" placeholder='Paste URL, broken ChatGPT markdown link, or {"dir":"LR","nodes":[...]}'></textarea>
+      <div class="dialog-actions">
+        <button type="button" id="btn-import-apply" class="primary-btn">Load Diagram</button>
       </div>
     </dialog>
   </main>
